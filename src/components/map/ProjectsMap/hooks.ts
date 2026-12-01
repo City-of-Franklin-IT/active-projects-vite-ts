@@ -1,21 +1,17 @@
 import { useContext, useState, useEffect, useMemo, useRef } from "react"
-import Map from '@arcgis/core/Map'
 import MapView from '@arcgis/core/views/MapView'
 import Point from '@arcgis/core/geometry/Point'
 import Graphic from '@arcgis/core/Graphic'
 import GraphicsLayer from '@arcgis/core/layers/GraphicsLayer'
 import PictureMarkerSymbol from "@arcgis/core/symbols/PictureMarkerSymbol"
-import Search from "@arcgis/core/widgets/Search"
-import Home from "@arcgis/core/widgets/Home"
-import Zoom from "@arcgis/core/widgets/Zoom"
-import BasemapGallery from "@arcgis/core/widgets/BasemapGallery"
-import Expand from "@arcgis/core/widgets/Expand"
-import { TextSymbol } from "@arcgis/core/symbols"
+import TextSymbol from "@arcgis/core/symbols/TextSymbol"
 import Multipoint from '@arcgis/core/geometry/Multipoint'
 import MapCtx from "../context"
 import { mapHitTest, projectMarkerMap } from "./utils"
 
 // Types
+import type { ArcgisMap } from '@arcgis/map-components/components/arcgis-map'
+import type { ImmediateClickEvent } from '@arcgis/core/views/input/types'
 import * as AppTypes from '@/context/App/types'
 import { ProjectInterface } from "../../../context/App/types"
 
@@ -34,20 +30,12 @@ export const useFilterProjects = (projects: ProjectInterface[]) => {
 /**
 * Handles map creation and changes to capital projects input
 **/
-export const useSetMapView = (mapRef: React.RefObject<HTMLDivElement>, projects: AppTypes.ProjectInterface[]) => {
-  const [state, setState] = useState<{ view: __esri.MapView | null, isLoaded: boolean }>({ view: null, isLoaded: false })
+export const useSetMapView = (mapRef: React.RefObject<ArcgisMap | null>, projects: AppTypes.ProjectInterface[]) => {
+  const [view, setView] = useState<MapView | null>(null)
 
-  useCreateMapView(mapRef, setState)
-  useUpdateMapExtent(state.view, projects)
-  useSetMapGraphics(projects, state)
-
-  useEffect(() => {
-    if(state.view) {
-      state.view.when(() => {
-        setState(prevState => ({ ...prevState, isLoaded: true }))
-      })
-    }
-  }, [state.view])
+  useCreateMapView(mapRef, setView)
+  useUpdateMapExtent(view, projects)
+  useSetMapGraphics(projects, view)
 }
 
 /**
@@ -70,46 +58,32 @@ export const useDebounce = <T>(value: T, delay: number): T => { // Debouncer
 }
 
 /**
-* Create active capital projects map view
+* Wires up the arcgis-map element: graphics layers and click selection
 **/
-const useCreateMapView = (mapRef: React.RefObject<HTMLDivElement>, setState: React.Dispatch<React.SetStateAction<{ view: __esri.MapView | null, isLoaded: boolean }>>) => {
-  const { basemap, dispatch } = useContext(MapCtx)
-  
+const useCreateMapView = (mapRef: React.RefObject<ArcgisMap | null>, setView: React.Dispatch<React.SetStateAction<MapView | null>>) => {
+  const { dispatch } = useContext(MapCtx)
+
   useEffect(() => {
-    if(!mapRef?.current) return
+    const mapElement = mapRef.current
+    if(!mapElement) return
 
-    const map = new Map({ basemap })
+    const onViewReady = () => {
+      const map = mapElement.map
+      if(!map || map.findLayerById('pointGraphicsLayer')) {
+        setView(mapElement.view)
+        return
+      }
 
-    const mapView = new MapView({
-      container: mapRef.current,
-      map: map as __esri.MapProperties,
-      center: [-86.86897349, 35.92531721],
-      zoom: 12,
-      ui: { components: [] }
-    })
+      map.addMany([
+        new GraphicsLayer({ id: 'pointGraphicsLayer' }),
+        new GraphicsLayer({ id: 'textGraphicsLayer', minScale: 20000 })
+      ])
 
-    mapView.when(() => {
-      const searchWidget = new Search({ view: mapView })
-      const homeWidget = new Home({ view: mapView })
-      const zoomWidget = new Zoom({ view: mapView })
-      const basemapGallery = new BasemapGallery({ view: mapView })
-      const basemapExpand = new Expand({ view: mapView, content: basemapGallery })
-      
-      mapView.ui.add(searchWidget, { position: 'top-right' })
-      mapView.ui.add(homeWidget, { position: 'top-right' })
-      mapView.ui.add(zoomWidget, { position: 'top-right' })
-      mapView.ui.add(basemapExpand, { position: 'top-right' })
+      setView(mapElement.view)
+    }
 
-      setState(prevState => ({ ...prevState, view: mapView }))
-    })
-
-    const pointGraphicsLayer = new GraphicsLayer({ id: 'pointGraphicsLayer' })
-    const textGraphicsLayer = new GraphicsLayer({ id: 'textGraphicsLayer', minScale: 20000 })
-
-    map.addMany([pointGraphicsLayer, textGraphicsLayer])
-
-    const onMapClick = mapView.on("click", async (e) => {
-      const results = (await mapView.hitTest(e)).results
+    const onClick = async (e: CustomEvent<ImmediateClickEvent>) => {
+      const results = (await mapElement.view.hitTest(e.detail)).results
 
       const mapHit = mapHitTest(results)
 
@@ -117,27 +91,32 @@ const useCreateMapView = (mapRef: React.RefObject<HTMLDivElement>, setState: Rea
         const hit = mapHit as AppTypes.MapHitInterface
         dispatch({ type: 'SET_SELECTION', payload: hit.graphic.attributes.uuid })
       } else dispatch({ type: 'SET_SELECTION', payload: '' })
-    })
+    }
+
+    mapElement.addEventListener('arcgisViewReadyChange', onViewReady)
+    mapElement.addEventListener('arcgisViewImmediateClick', onClick)
+
+    // Handles an element that is already ready before the listener attaches
+    if(mapElement.ready) onViewReady()
 
     return () => {
-      setTimeout(() => {
-        onMapClick.remove()
-        mapView.destroy()
-      }, 50)
+      mapElement.removeEventListener('arcgisViewReadyChange', onViewReady)
+      mapElement.removeEventListener('arcgisViewImmediateClick', onClick)
     }
-  }, [dispatch, mapRef, basemap, setState])
+  }, [dispatch, mapRef, setView])
 }
 
 /**
 * Handles active capital projects map graphics
 **/
-const useSetMapGraphics = (projects: AppTypes.ProjectInterface[], state: { view: __esri.MapView | null }) => {
+const useSetMapGraphics = (projects: AppTypes.ProjectInterface[], view: MapView | null) => {
 
   useEffect(() => {
-    if(!state.view) return
+    if(!view) return
 
-    const pointGraphicsLayer = state.view.map?.findLayerById('pointGraphicsLayer') as GraphicsLayer
-    const textGraphicsLayer = state.view.map?.findLayerById('textGraphicsLayer') as GraphicsLayer
+    const pointGraphicsLayer = view.map?.findLayerById('pointGraphicsLayer') as GraphicsLayer | undefined
+    const textGraphicsLayer = view.map?.findLayerById('textGraphicsLayer') as GraphicsLayer | undefined
+    if(!pointGraphicsLayer || !textGraphicsLayer) return
     pointGraphicsLayer.removeAll()
     textGraphicsLayer.removeAll()
 
@@ -175,13 +154,13 @@ const useSetMapGraphics = (projects: AppTypes.ProjectInterface[], state: { view:
       pointGraphicsLayer.add(graphic)
       textGraphicsLayer.add(label)
     })
-  }, [state, projects])
+  }, [view, projects])
 }
 
 /**
 * Handles map extent update
 **/
-const useUpdateMapExtent = (view: __esri.MapView | null, projects: AppTypes.ProjectInterface[]) => {
+const useUpdateMapExtent = (view: MapView | null, projects: AppTypes.ProjectInterface[]) => {
   const prevUuidsRef = useRef<string>('')
 
   useEffect(() => {

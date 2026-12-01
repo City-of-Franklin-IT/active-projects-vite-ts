@@ -2,8 +2,6 @@
 @import url('https://fonts.googleapis.com/css2?family=Jura:wght@300..700&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Teko:wght@300&display=swap');
 
-@import "@arcgis/core/assets/esri/themes/dark/main.css";
-
 @import "tailwindcss";
 @plugin "daisyui";
 @plugin "daisyui/theme" {
@@ -44,7 +42,7 @@ body {
   background-attachment: fixed;
 }
 
-.esri-basemap-gallery {
+arcgis-basemap-gallery {
   max-height: 400px;
   overflow-y: auto;
   z-index: 20;
